@@ -1,0 +1,44 @@
+# Her gün telefona bir "uyan" sinyali yollar. Mesajın metni telefonda üretilir;
+# buradan hiçbir sağlık verisi geçmez.
+name: Günlük bildirim
+on:
+  schedule:
+    - cron: "17 6 * * *"   # UTC 06:17 = Türkiye 09:17. Saati değiştirmek için: TR saati - 3
+  workflow_dispatch:        # Actions sekmesinden elle deneme
+permissions: {}
+jobs:
+  gonder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Kur
+        run: npm install --no-save --ignore-scripts web-push@3.6.7
+      - name: Gönder
+        env:
+          KOD_1: ${{ secrets.BILDIRIM_KODU }}
+          KOD_2: ${{ secrets.BILDIRIM_KODU_2 }}
+        run: |
+          cat > gonder.cjs <<'JS'
+          const webpush = require('web-push');
+          (async () => {
+            const kodlar = [process.env.KOD_1, process.env.KOD_2].map(k => (k || '').replace(/\s/g, '')).filter(Boolean);
+            if (!kodlar.length) { console.error('BILDIRIM_KODU gizli anahtarı eklenmemiş.'); process.exit(1); }
+            let hata = 0;
+            for (const [i, k] of kodlar.entries()) {
+              try {
+                const c = JSON.parse(Buffer.from(k, 'base64').toString('utf8'));
+                const r = await webpush.sendNotification(c.sub, JSON.stringify({ t: 'gunluk' }), {
+                  vapidDetails: { subject: c.site, publicKey: c.pub, privateKey: c.priv }, TTL: 12 * 3600, urgency: 'high'
+                });
+                console.log(`Telefon ${i + 1}: gönderildi (${r.statusCode})`);
+              } catch (e) {
+                hata++;
+                // Abonelik adresi gizlidir; günlüğe yalnız durum kodu yazılır.
+                const s = e.statusCode;
+                console.error(`Telefon ${i + 1}: ` + (s === 404 || s === 410 ? 'abonelik bitmiş, uygulamadan yeni kod alın' : s ? `hata kodu ${s}` : 'kod okunamadı veya ağ hatası'));
+              }
+            }
+            process.exit(hata ? 1 : 0);
+          })();
+          JS
+          node gonder.cjs
